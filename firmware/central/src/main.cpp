@@ -115,7 +115,7 @@ float factor = 0;
 bool hxSeen = false;
 uint32_t hxLastReady = 0;
 int calRefGrams = 1000;
-bool invertColors = true;
+bool invertColors = false;
 
 uint32_t lastTouch = 0, lastDraw = 0;
 long lastShownGrams = LONG_MIN;
@@ -129,8 +129,8 @@ void loadPrefs() {
   prefs.begin("central", true);
   factor = prefs.getFloat("factor", 0);
   offsetRaw = prefs.getLong("offset", 0);
-  // tela ILI9341 desta CYD vem com cores invertidas: padrao = invertido (tema escuro)
-  invertColors = prefs.getBool("invert", true);
+  // nesta CYD (ILI9341) o tema escuro aparece sem inverter: padrao = false
+  invertColors = prefs.getBool("invert", false);
   spoolmanUrl = prefs.getString("spoolman", DEFAULT_SPOOLMAN);
   prefs.end();
 }
