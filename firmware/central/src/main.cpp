@@ -1033,6 +1033,11 @@ void drawStep(int n, int y, const String &a, const String &b = "") {
   if (b.length()) text(b, 44 + textW(a, F_BODY) + 5, y, F_LABEL, C_CORAL, C_BG);
 }
 
+// Cancelar (aberto por Ajustes) volta para o Wi-Fi de antes; Sem Wi-Fi (no boot) segue sem rede
+const Button bPortalCancel = {100, 192, 120, 40, "Cancelar"};
+const Button bPortalSkip = {100, 192, 120, 40, "Sem Wi-Fi"};
+bool portalForce = false;
+
 void drawPortal() {
   tft.fillScreen(C_BG);
   drawHeader("Configurar Wi-Fi");
@@ -1040,7 +1045,8 @@ void drawPortal() {
   drawStep(1, 74, "Entre na rede", AP_NAME);
   drawStep(2, 106, "Abre uma página (ou 192.168.4.1)");
   drawStep(3, 138, "Configure WiFi: rede e senha");
-  text("Na mesma página: endereço do Spoolman.", 12, 180, F_OVER, C_MUTED, C_BG);
+  text("Na mesma página: endereço do Spoolman.", 12, 168, F_OVER, C_MUTED, C_BG);
+  drawButton(portalForce ? bPortalCancel : bPortalSkip);
 }
 
 // pagina do portal no celular com as cores da Tridimenta
@@ -1050,8 +1056,19 @@ static const char *PORTAL_CSS =
   "input,select{background:#14161B;color:#F2F3F5;border:1px solid #383B43;border-radius:12px}"
   "a{color:#FF5C39}.msg{background:#14161B;border-color:#383B43;color:#F2F3F5}</style>";
 
+bool getTouch(int &x, int &y) {
+  if (!ts.touched() || millis() - lastTouch < 300) return false;
+  TS_Point p = ts.getPoint();
+  lastTouch = millis();
+  x = constrain(map(p.x, 200, 3700, 0, 320), 0, 319);
+  y = constrain(map(p.y, 240, 3800, 0, 240), 0, 239);
+  return true;
+}
+
 void wifiPortal(bool force) {
+  portalForce = force;
   WiFiManager wm;
+  wm.setConfigPortalBlocking(false);  // o portal roda aqui embaixo, para dar para cancelar
   wm.setDebugOutput(false);
   wm.setConfigPortalTimeout(force ? 300 : 180);
   wm.setConnectTimeout(20);
@@ -1065,6 +1082,22 @@ void wifiPortal(bool force) {
   else drawSplash("Conectando no Wi-Fi…");
 
   bool ok = force ? wm.startConfigPortal(AP_NAME) : wm.autoConnect(AP_NAME);
+  if (!ok) {
+    // portal aberto: espera salvar a rede, tocar em Cancelar/Sem Wi-Fi ou o tempo acabar
+    uint32_t t0 = millis(), limit = (force ? 300 : 180) * 1000UL;
+    while (true) {
+      if (wm.process()) { ok = true; break; }
+      int x, y;
+      if (getTouch(x, y) && hit(bPortalCancel, x, y)) break;
+      if (millis() - t0 > limit) break;
+      delay(5);
+    }
+    if (!ok) {
+      wm.stopConfigPortal();
+      WiFi.mode(WIFI_STA);
+      WiFi.begin();  // volta para o Wi-Fi salvo (se houver)
+    }
+  }
   String url = pUrl.getValue();
   url.trim();
   while (url.endsWith("/")) url.remove(url.length() - 1);
@@ -1166,11 +1199,8 @@ void doPlace(int i) {
 // toque
 // ======================================================================
 void handleTouch() {
-  if (!ts.touched() || millis() - lastTouch < 300) return;
-  TS_Point p = ts.getPoint();
-  lastTouch = millis();
-  int x = constrain(map(p.x, 200, 3700, 0, 320), 0, 319);
-  int y = constrain(map(p.y, 240, 3800, 0, 240), 0, 239);
+  int x, y;
+  if (!getTouch(x, y)) return;
 
   switch (mode) {
     case M_HOME:
@@ -1244,6 +1274,40 @@ void handleTouch() {
 // ======================================================================
 // NFC polling
 // ======================================================================
+// Liga o PN532. Se ele ficou travado (ex.: a CYD reiniciou no meio de uma leitura e o
+// leitor continuou ligado segurando o SDA), 9 pulsos no SCL liberam o barramento.
+bool nfcInit() {
+  Wire.end();
+  pinMode(PIN_NFC_SDA, INPUT_PULLUP);
+  pinMode(PIN_NFC_SCL, OUTPUT_OPEN_DRAIN);
+  for (int i = 0; i < 9; i++) {
+    digitalWrite(PIN_NFC_SCL, LOW);
+    delayMicroseconds(5);
+    digitalWrite(PIN_NFC_SCL, HIGH);
+    delayMicroseconds(5);
+  }
+  Wire.begin(PIN_NFC_SDA, PIN_NFC_SCL);
+  nfc.begin();
+  for (int i = 0; i < 3; i++) {
+    if (nfc.getFirmwareVersion()) { nfc.SAMConfig(); return true; }
+    delay(100);
+  }
+  return false;
+}
+
+uint32_t lastNfcCheck = 0;
+
+// confere de tempos em tempos se o leitor responde; se nao, tenta religar
+void checkNfc() {
+  if (tagPresent || !(mode == M_HOME || mode == M_SETTINGS)) return;
+  if (millis() - lastNfcCheck < (nfcOk ? 15000UL : 5000UL)) return;
+  lastNfcCheck = millis();
+  bool before = nfcOk;
+  if (nfcOk) nfcOk = nfc.getFirmwareVersion() != 0;
+  if (!nfcOk) nfcOk = nfcInit();
+  if (before != nfcOk && mode == M_HOME) drawHome();
+}
+
 void pollNfc() {
   if (!nfcOk) return;
   uint8_t uid[10], len = 0;
@@ -1277,10 +1341,7 @@ void setup() {
   ts.begin(touchSPI);
   ts.setRotation(1);
 
-  Wire.begin(PIN_NFC_SDA, PIN_NFC_SCL);
-  nfc.begin();
-  nfcOk = nfc.getFirmwareVersion() != 0;
-  if (nfcOk) nfc.SAMConfig();
+  nfcOk = nfcInit();
 
   scale.begin(PIN_HX_DT, PIN_HX_SCK);
 
@@ -1293,6 +1354,7 @@ void setup() {
 void loop() {
   pollScale();
   pollNfc();
+  checkNfc();
   handleTouch();
 
   // tag tirada: na tela inicial esquece a ultima, para poder ler a mesma de novo
