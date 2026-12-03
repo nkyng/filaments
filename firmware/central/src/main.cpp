@@ -21,6 +21,7 @@
 // GPIO1 (TX) e o SCK do HX711, por isso nao ha monitor serial neste firmware.
 
 #include <Arduino.h>
+#include <algorithm>
 #include <SPI.h>
 #include <Wire.h>
 #include <WiFi.h>
@@ -107,13 +108,20 @@ static const int PICK_PER = 4;
 String msgTitle, msgText;
 Mode msgBack = M_HOME;
 
-// balanca
-long rawBuf[8];
-int rawCount = 0, rawIdx = 0;
+// balanca: mediana de 5 leituras -> media movel de 10 medianas (HX711 a ~10 leituras/s)
+static const int MED_N = 5, MA_N = 10;
+long medBuf[MED_N], maBuf[MA_N];
+int medCount = 0, medIdx = 0, maCount = 0, maIdx = 0;
 long rawAvg = 0, offsetRaw = 0;
 float factor = 0;
 bool hxSeen = false;
-uint32_t hxLastReady = 0;
+uint32_t hxLastReady = 0, hxFirstSample = 0;
+bool bootTared = false;
+// zero automatico: leitura estavel = variacao < 1 g por 3 s
+static const float ZT_RANGE_G = 8, ZT_STABLE_G = 1, ZT_RATE = 0.2f, DEADBAND_G = 2;
+static const uint32_t ZT_STABLE_MS = 3000;
+float stMin = 0, stMax = 0;
+uint32_t stSince = 0;
 int calRefGrams = 1000;
 bool invertColors = false;
 
@@ -147,23 +155,73 @@ void savePrefs() {
 // ======================================================================
 // balanca
 // ======================================================================
+bool scaleAlive() { return hxSeen && millis() - hxLastReady < 2000; }
+bool scaleReady() { return scaleAlive() && factor != 0; }
+float grams() { return factor == 0 ? NAN : (rawAvg - offsetRaw) / factor; }
+float filamentGrams(float tare) { return max(0.0f, grams() - tare); }
+
+// reinicia a deteccao de estabilidade (depois de tara, calibracao etc.)
+void resetStable() { stSince = 0; }
+
+// zero automatico: com o prato vazio e parado, puxa o zero devagar para compensar a deriva.
+// Ajusta so na RAM; grava na flash apenas ao tocar em Tara.
+void zeroTrack() {
+  if (factor == 0 || mode == M_CAL1 || mode == M_CAL2) { resetStable(); return; }
+  // estabilidade medida na leitura bruta filtrada (nao muda quando o zero e ajustado)
+  float abs_g = rawAvg / factor;
+  uint32_t now = millis();
+  float lo = min(stMin, abs_g), hi = max(stMax, abs_g);
+  if (stSince == 0 || hi - lo >= ZT_STABLE_G) {  // mexeu: recomeca a contar os 3 s
+    stSince = now;
+    stMin = stMax = abs_g;
+    return;
+  }
+  stMin = lo;
+  stMax = hi;
+  if (now - stSince < ZT_STABLE_MS) return;
+  if (fabsf(grams()) < ZT_RANGE_G) offsetRaw += lroundf((rawAvg - offsetRaw) * ZT_RATE);
+}
+
 void pollScale() {
   if (!scale.is_ready()) return;
   long v = scale.read();
   hxSeen = true;
   hxLastReady = millis();
-  rawBuf[rawIdx] = v;
-  rawIdx = (rawIdx + 1) % 8;
-  if (rawCount < 8) rawCount++;
+  if (!hxFirstSample) hxFirstSample = hxLastReady;
+
+  // mediana das ultimas 5 leituras (tira picos)
+  medBuf[medIdx] = v;
+  medIdx = (medIdx + 1) % MED_N;
+  if (medCount < MED_N) medCount++;
+  long s[MED_N];
+  memcpy(s, medBuf, sizeof(long) * medCount);
+  std::sort(s, s + medCount);
+  long med = s[medCount / 2];
+
+  // media movel de 10 sobre a mediana
+  maBuf[maIdx] = med;
+  maIdx = (maIdx + 1) % MA_N;
+  if (maCount < MA_N) maCount++;
   long long sum = 0;
-  for (int i = 0; i < rawCount; i++) sum += rawBuf[i];
-  rawAvg = (long)(sum / rawCount);
+  for (int i = 0; i < maCount; i++) sum += maBuf[i];
+  rawAvg = (long)(sum / maCount);
+
+  // tara automatica no boot: ~2 s de leituras e filtro cheio; so se a balanca parece vazia
+  if (!bootTared && maCount == MA_N && hxLastReady - hxFirstSample >= 2000) {
+    bootTared = true;
+    if (factor != 0 && fabsf(grams()) <= 20) offsetRaw = rawAvg;
+    resetStable();
+  }
+
+  if (bootTared) zeroTrack();
 }
 
-bool scaleAlive() { return hxSeen && millis() - hxLastReady < 2000; }
-bool scaleReady() { return scaleAlive() && factor != 0; }
-float grams() { return factor == 0 ? NAN : (rawAvg - offsetRaw) / factor; }
-float filamentGrams(float tare) { return max(0.0f, grams() - tare); }
+// peso mostrado na tela: abaixo de 2 g mostra 0
+long shownGrams(float tare) {
+  float g = grams();
+  if (fabsf(g) < DEADBAND_G) g = 0;
+  return lroundf(tare > 0 ? max(0.0f, g - tare) : g);
+}
 
 // ======================================================================
 // texto (Mont quando existir, senao as fontes da propria tela)
@@ -415,7 +473,7 @@ void bigValue(int x, int y, int w, Align a, const String &s, bool isNum, uint16_
 void drawWeight(int x, int y, int w, Align a, float tare) {
   if (!scaleAlive()) bigValue(x, y, w, a, "balança sem sinal", false, C_BAD);
   else if (factor == 0) bigValue(x, y, w, a, "calibre a balança", false, C_AMBER);
-  else bigValue(x, y, w, a, String(lroundf(tare > 0 ? filamentGrams(tare) : grams())), true, C_TEXT);
+  else bigValue(x, y, w, a, String(shownGrams(tare)), true, C_TEXT);
 }
 
 // ======================================================================
@@ -1018,7 +1076,7 @@ void handleTouch() {
 
   switch (mode) {
     case M_HOME:
-      if (hit(bTara, x, y)) { offsetRaw = rawAvg; savePrefs(); lastShownGrams = LONG_MIN; }
+      if (hit(bTara, x, y)) { offsetRaw = rawAvg; savePrefs(); resetStable(); lastShownGrams = LONG_MIN; }
       else if (hit(bSettings, x, y)) enter(M_SETTINGS);
       break;
     case M_SPOOL:
@@ -1068,6 +1126,7 @@ void handleTouch() {
       else if (hit(bCalSave, x, y)) {
         long delta = rawAvg - offsetRaw;
         if (labs(delta) > 50) { factor = (float)delta / calRefGrams; savePrefs(); }
+        resetStable();
         enter(M_HOME);
       }
       break;
@@ -1146,7 +1205,7 @@ void loop() {
   // atualiza so o numero do peso (sem redesenhar a tela toda)
   if (millis() - lastDraw > 300) {
     lastDraw = millis();
-    long g = scaleReady() ? lroundf(grams()) : (scaleAlive() ? -999999 : -999998);
+    long g = scaleReady() ? shownGrams(0) : (scaleAlive() ? -999999 : -999998);
     if (g != lastShownGrams) {
       lastShownGrams = g;
       if (mode == M_HOME) drawWeight(10, 62, 300, AC, 0);
