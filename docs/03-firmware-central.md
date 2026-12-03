@@ -15,6 +15,7 @@ Substitui o firmware de teste. A central passa a:
    - **Fabricante**, **Material** (PLA, PETG…), **Cor**;
    - **Peso** = filamento líquido do rolo (ex.: 1000 g). **Sem esse campo o Spoolman não aceita o peso restante.**
    - **Peso do carretel** = carretel vazio (ex.: Bambu ≈ 250 g). É o que a balança desconta.
+     Dá para pesar pela própria central: **Ajustes → Pesar carretel vazio**.
      Também dá para preencher isso no **Fabricante** (peso do carretel vazio) e valer para todos os filamentos dele.
 
 ## Gravar
@@ -42,6 +43,7 @@ Para trocar depois: **Ajustes → Wi-Fi e endereço do Spoolman**.
 | **Rolo conhecido** | Encoste a tag → aparece o rolo, o peso de agora e o que o Spoolman tem. |
 | Atualizar o peso | **Salvar peso** (com o rolo na balança). |
 | Colocar numa impressora | **Colocar em** → U1 1–4, AMS A1–A4, H2S externo ou Estoque. O rolo que estava nesse slot vai para **Estoque**. Se o rolo estiver na balança, o peso é salvo junto. |
+| **Pesar carretel vazio** | **Ajustes → Pesar carretel vazio** → escolha o filamento → ponha o carretel vazio na balança → **Salvar** (só esse filamento) ou **Marca toda** (vale para os filamentos da marca sem peso próprio). Os rolos que tinham o peso antigo (ou nenhum) são atualizados juntos. |
 
 A tag recebe `{"protocol":"openspool", "type", "color_hex", "brand", "spool_id"}` — a U1 (Bespok3d)
 lê o tipo e a cor; o `spool_id` liga a tag ao rolo do Spoolman.

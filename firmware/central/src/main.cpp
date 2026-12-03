@@ -79,7 +79,7 @@ const Place PLACES[] = {
 const int N_PLACES = sizeof(PLACES) / sizeof(PLACES[0]);
 
 // ---------- estado ----------
-enum Mode { M_HOME, M_SPOOL, M_PLACE, M_PICK, M_CONFIRM, M_SETTINGS, M_CAL1, M_CAL2, M_MSG };
+enum Mode { M_HOME, M_SPOOL, M_PLACE, M_PICK, M_CONFIRM, M_SETTINGS, M_CAL1, M_CAL2, M_MSG, M_TARE };
 Mode mode = M_HOME;
 
 String spoolmanUrl;
@@ -99,10 +99,12 @@ struct Spool {
   float remaining = NAN, tare = 0;
 } spool;
 
-struct Fil { int id; String vendor, name, material, color; float tare; };
+// tare = carretel efetivo (filamento, senao marca); ownTare/vendorTare = valor de cada um (NAN = vazio)
+struct Fil { int id, vendorId; String vendor, name, material, color; float tare, ownTare, vendorTare; };
 static const int MAX_FIL = 48;
 Fil fils[MAX_FIL];
 int nFils = 0, pickPage = 0, pickedFil = -1;
+bool pickForTare = false;  // lista de filamentos aberta por "Pesar carretel vazio"
 static const int PICK_PER = 4;
 
 String msgTitle, msgText;
@@ -520,11 +522,13 @@ void checkSpoolman() {
   if (smOk) ensureFields();
 }
 
+// peso do carretel vazio: o do rolo, senao o do filamento, senao o da marca (0 conta como vazio)
 float tareOf(JsonVariantConst sp) {
-  if (!sp["spool_weight"].isNull()) return sp["spool_weight"].as<float>();
-  if (!sp["filament"]["spool_weight"].isNull()) return sp["filament"]["spool_weight"].as<float>();
-  if (!sp["filament"]["vendor"]["empty_spool_weight"].isNull()) return sp["filament"]["vendor"]["empty_spool_weight"].as<float>();
-  return 0;
+  float a = sp["spool_weight"] | 0.0f;
+  if (a > 0) return a;
+  float b = sp["filament"]["spool_weight"] | 0.0f;
+  if (b > 0) return b;
+  return sp["filament"]["vendor"]["empty_spool_weight"] | 0.0f;
 }
 
 void fillSpool(JsonVariantConst sp) {
@@ -566,6 +570,7 @@ bool loadFilaments() {
   filter[0]["material"] = true;
   filter[0]["color_hex"] = true;
   filter[0]["spool_weight"] = true;
+  filter[0]["vendor"]["id"] = true;
   filter[0]["vendor"]["name"] = true;
   filter[0]["vendor"]["empty_spool_weight"] = true;
   JsonDocument d;
@@ -579,10 +584,53 @@ bool loadFilaments() {
     x.name = (const char *)(f["name"] | "");
     x.material = (const char *)(f["material"] | "");
     x.color = (const char *)(f["color_hex"] | "");
-    x.tare = !f["spool_weight"].isNull() ? f["spool_weight"].as<float>()
-           : (f["vendor"]["empty_spool_weight"] | 0.0f);
+    x.vendorId = f["vendor"]["id"] | 0;
+    float own = f["spool_weight"] | 0.0f, ven = f["vendor"]["empty_spool_weight"] | 0.0f;
+    x.ownTare = own > 0 ? own : NAN;
+    x.vendorTare = ven > 0 ? ven : NAN;
+    x.tare = own > 0 ? own : (ven > 0 ? ven : 0);
   }
   return true;
+}
+
+// Grava o peso do carretel vazio no Spoolman: no filamento ou na marca (vale para os
+// filamentos dela sem peso proprio). Atualiza tambem os rolos que tinham o valor antigo
+// (ou nenhum). Retorna quantos rolos mudaram, ou -1 se falhou.
+int saveEmptySpool(Fil &f, float g, bool wholeVendor) {
+  String w = String(lroundf(g));
+  float old;
+  String q;
+  if (wholeVendor) {
+    if (!f.vendorId) return -1;
+    if (httpCall("PATCH", "/api/v1/vendor/" + String(f.vendorId), "{\"empty_spool_weight\":" + w + "}", nullptr) != 200) return -1;
+    old = f.vendorTare;
+    q = "filament.vendor.id=" + String(f.vendorId);
+  } else {
+    if (httpCall("PATCH", "/api/v1/filament/" + String(f.id), "{\"spool_weight\":" + w + "}", nullptr) != 200) return -1;
+    old = f.tare;
+    q = "filament.id=" + String(f.id);
+  }
+  JsonDocument filter;
+  filter[0]["id"] = true;
+  filter[0]["spool_weight"] = true;
+  filter[0]["filament"]["spool_weight"] = true;
+  JsonDocument d;
+  if (httpCall("GET", "/api/v1/spool?" + q, "", &d, &filter) != 200) return 0;
+  int n = 0;
+  for (JsonVariantConst sp : d.as<JsonArrayConst>()) {
+    float cur = sp["spool_weight"] | 0.0f;
+    // na marca: nao mexe em rolos de filamentos que tem peso proprio
+    if (wholeVendor && (sp["filament"]["spool_weight"] | 0.0f) > 0) continue;
+    if (cur > 0 && !(old > 0 && fabsf(cur - old) < 0.5f)) continue;  // rolo com peso proprio diferente
+    if (httpCall("PATCH", "/api/v1/spool/" + String(sp["id"] | 0), "{\"spool_weight\":" + w + "}", nullptr) == 200) n++;
+  }
+  // atualiza a lista local
+  for (int i = 0; i < nFils; i++) {
+    Fil &x = fils[i];
+    if (wholeVendor && x.vendorId == f.vendorId) { x.vendorTare = g; if (!(x.ownTare > 0)) x.tare = g; }
+    if (!wholeVendor && x.id == f.id) { x.ownTare = g; x.tare = g; }
+  }
+  return n;
 }
 
 bool patchSpool(int id, const String &body) {
@@ -723,9 +771,13 @@ const Button bCancelMid = {100, 192, 120, 40, "Cancelar"};
 const Button bCancel = {10, 192, 145, 40, "Cancelar"};
 const Button bOk = {165, 192, 145, 40, "Criar rolo"};
 
-const Button bCal = {10, 44, 300, 40, "Calibrar balança"};
-const Button bColors = {10, 90, 300, 40, "Inverter cores da tela"};
-const Button bWifi = {10, 136, 300, 40, "Wi-Fi e Spoolman"};
+const Button bCal = {10, 42, 300, 33, "Calibrar balança"};
+const Button bEmpty = {10, 79, 300, 33, "Pesar carretel vazio"};
+const Button bColors = {10, 116, 300, 33, "Inverter cores da tela"};
+const Button bWifi = {10, 153, 300, 33, "Wi-Fi e Spoolman"};
+
+const Button bTareVendor = {82, 192, 112, 40, "Marca toda"};
+const Button bTareSave = {202, 192, 108, 40, "Salvar"};
 const Button bSetBack = {10, 192, 100, 40, "Voltar"};
 
 const Button bCalNext = {165, 192, 145, 40, "Próximo"};
@@ -825,7 +877,9 @@ int pickPages() { return max(1, (nFils + PICK_PER - 1) / PICK_PER); }
 void drawPick() {
   tft.fillScreen(C_BG);
   int pages = pickPages();
-  drawHeader(pages > 1 ? "Qual filamento? " + String(pickPage + 1) + "/" + String(pages) : String("Qual filamento?"));
+  String title = pickForTare ? "Pesar carretel: qual?" : "Qual filamento?";
+  if (pages > 1) title += " " + String(pickPage + 1) + "/" + String(pages);
+  drawHeader(title);
   for (int k = 0; k < PICK_PER; k++) {
     int i = pickPage * PICK_PER + k;
     if (i >= nFils) break;
@@ -853,10 +907,27 @@ void drawConfirm() {
   drawSpoolTop(f.color, f.vendor + " " + f.material, f.name);
   text("NA BALANÇA · SEM O CARRETEL (" + String(lroundf(f.tare)) + " G)", 12, 94, F_OVER, C_MUTED, C_BG);
   drawWeight(12, 104, 296, AL, f.tare);
-  if (f.tare == 0) text("Spoolman sem peso do carretel", 12, 168, F_LABEL, C_WARN, C_BG);
+  if (f.tare == 0) text("Sem peso do carretel: Ajustes > Pesar", 12, 168, F_LABEL, C_WARN, C_BG);
   else text("Deixe a tag encostada ao criar.", 12, 168, F_BODY, C_MUTED, C_BG);
   drawButton(bCancel);
   drawButton(bOk, S_PRI);
+}
+
+// pesar carretel vazio e salvar no Spoolman (filamento ou marca)
+void drawTare() {
+  const Fil &f = fils[pickedFil];
+  tft.fillScreen(C_BG);
+  drawHeader("Carretel vazio");
+  drawSpoolTop(f.color, f.vendor + " " + f.material, f.name);
+  text("CARRETEL VAZIO NA BALANÇA", 12, 94, F_OVER, C_MUTED, C_BG);
+  drawWeight(12, 104, 296, AL, 0);
+  String now = f.ownTare > 0 ? String(lroundf(f.ownTare)) + " g"
+             : f.vendorTare > 0 ? String(lroundf(f.vendorTare)) + " g (marca)" : String("nenhum");
+  text("No Spoolman", 12, 168, F_BODY, C_MUTED, C_BG);
+  text(now, 12 + textW("No Spoolman", F_BODY) + 6, 168, F_LABEL, C_TEXT, C_BG);
+  drawButton(bBack);
+  drawButton(bTareVendor, f.vendorId ? S_SEC : S_OFF);
+  drawButton(bTareSave, S_PRI);
 }
 
 void drawSettingsRow(const Button &b) {
@@ -869,6 +940,7 @@ void drawSettings() {
   tft.fillScreen(C_BG);
   drawHeader("Ajustes", true);
   drawSettingsRow(bCal);
+  drawSettingsRow(bEmpty);
   drawSettingsRow(bColors);
   drawSettingsRow(bWifi);
   drawButton(bSetBack);
@@ -932,6 +1004,7 @@ void enter(Mode m) {
     case M_CAL1: drawCal1(); break;
     case M_CAL2: drawCal2(); break;
     case M_MSG: drawMsg(); break;
+    case M_TARE: drawTare(); break;
   }
 }
 
@@ -1023,6 +1096,7 @@ void onTag() {
   // tag nova
   busy("Carregando filamentos…");
   if (!loadFilaments()) { showMsg("Erro", "Falha ao ler os filamentos.", M_HOME); return; }
+  pickForTare = false;
   pickPage = 0;
   enter(M_PICK);
 }
@@ -1043,6 +1117,30 @@ void doCreate() {
     return;
   }
   enter(M_SPOOL);
+}
+
+void openEmptySpool() {
+  if (!smOk) checkSpoolman();
+  if (!smOk) { showMsg("Sem Spoolman", "Não consegui falar com o Spoolman.\nConfira o Wi-Fi em Ajustes.", M_SETTINGS); return; }
+  busy("Carregando filamentos…");
+  if (!loadFilaments()) { showMsg("Erro", "Falha ao ler os filamentos.", M_SETTINGS); return; }
+  pickForTare = true;
+  pickPage = 0;
+  enter(M_PICK);
+}
+
+void doSaveEmpty(bool wholeVendor) {
+  Fil &f = fils[pickedFil];
+  if (!scaleReady()) { showMsg("Balança", "Calibre a balança antes\n(Ajustes > Calibrar).", M_TARE); return; }
+  float g = grams();
+  if (g < 5) { showMsg("Carretel", "Coloque o carretel vazio\nna balança e toque de novo.", M_TARE); return; }
+  if (wholeVendor && !f.vendorId) return;
+  busy("Salvando no Spoolman…");
+  int n = saveEmptySpool(f, g, wholeVendor);
+  if (n < 0) { showMsg("Erro", "O Spoolman recusou o peso.", M_TARE); return; }
+  String where = wholeVendor ? "na marca " + f.vendor : String("no filamento");
+  showMsg("Carretel salvo", f.vendor + " " + f.material + " " + f.name + "\n" + String(lroundf(g)) + " g " + where +
+          (n ? "\n" + String(n) + (n == 1 ? " rolo atualizado." : " rolos atualizados.") : String("")), M_SETTINGS);
 }
 
 void doSaveWeight() {
@@ -1092,12 +1190,12 @@ void handleTouch() {
     }
     case M_PICK: {
       int pages = pickPages();
-      if (hit(bCancelMid, x, y)) enter(M_HOME);
+      if (hit(bCancelMid, x, y)) enter(pickForTare ? M_SETTINGS : M_HOME);
       else if (pages > 1 && hit(bPrev, x, y)) { pickPage = (pickPage + pages - 1) % pages; drawPick(); }
       else if (pages > 1 && hit(bNext, x, y)) { pickPage = (pickPage + 1) % pages; drawPick(); }
       else if (y >= 42 && y < 42 + PICK_PER * 37) {
         int i = pickPage * PICK_PER + (y - 42) / 37;
-        if (i < nFils) { pickedFil = i; enter(M_CONFIRM); }
+        if (i < nFils) { pickedFil = i; enter(pickForTare ? M_TARE : M_CONFIRM); }
       }
       break;
     }
@@ -1108,6 +1206,7 @@ void handleTouch() {
     case M_SETTINGS:
       if (hit(bSetBack, x, y)) enter(M_HOME);
       else if (hit(bCal, x, y)) enter(M_CAL1);
+      else if (hit(bEmpty, x, y)) openEmptySpool();
       else if (hit(bColors, x, y)) { invertColors = !invertColors; tft.invertDisplay(invertColors); savePrefs(); }
       else if (hit(bWifi, x, y)) { wifiPortal(true); enter(M_HOME); }
       break;
@@ -1134,6 +1233,11 @@ void handleTouch() {
     case M_MSG:
       if (hit(bMsgOk, x, y)) enter(msgBack);
       break;
+    case M_TARE:
+      if (hit(bBack, x, y)) enter(M_PICK);
+      else if (hit(bTareVendor, x, y)) doSaveEmpty(true);
+      else if (hit(bTareSave, x, y)) doSaveEmpty(false);
+      break;
   }
 }
 
@@ -1156,7 +1260,7 @@ void pollNfc() {
   curUidLen = len;
   curUidHex = uidHex(uid, len);
   // so troca de rolo nas telas "neutras"
-  if (mode == M_HOME || mode == M_SPOOL || mode == M_PICK) onTag();
+  if (mode == M_HOME || mode == M_SPOOL || (mode == M_PICK && !pickForTare)) onTag();
 }
 
 // ======================================================================
@@ -1211,6 +1315,7 @@ void loop() {
       if (mode == M_HOME) drawWeight(10, 62, 300, AC, 0);
       if (mode == M_SPOOL) drawWeight(12, 104, 296, AL, spool.tare);
       if (mode == M_CONFIRM) drawWeight(12, 104, 296, AL, fils[pickedFil].tare);
+      if (mode == M_TARE) drawWeight(12, 104, 296, AL, 0);
     }
   }
 }
