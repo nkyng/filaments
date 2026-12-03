@@ -1,3 +1,8 @@
 .pio/
 .vscode/
 *.pyc
+
+# Mont (fonte paga): gerada no Mac por tools/gerar_fontes.py, nao vai para o Git
+firmware/central/src/fontes_mont/
+firmware/central/bin/*-mont*.bin
+.DS_Store

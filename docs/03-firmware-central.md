@@ -48,6 +48,22 @@ lê o tipo e a cor; o `spool_id` liga a tag ao rolo do Spoolman.
 
 O Spoolman ganha o campo extra **Tag NFC** (criado sozinho) com o UID da tag.
 
+## Visual (Tridimenta)
+
+Telas no tema **Grafite** do Design System da Tridimenta: fundo grafite, botão principal em
+coral e o degradê Molten só no símbolo "T". Fonte **Mont**.
+
+A Mont é paga e este repositório é público, então ela **não vai para o Git**:
+
+1. `~/.esptool-venv/bin/python firmware/central/tools/gerar_fontes.py` — converte a Mont da
+   pasta do Google Drive para `firmware/central/src/fontes_mont/` (ignorada pelo Git).
+2. `firmware/central/tools/gerar_bin.sh` — gera:
+   - `bin/central-cyd.bin` e `bin/central-cyd-st7789.bin`: **sem** a Mont (fonte padrão da tela), vão para o Git;
+   - `bin/central-cyd-mont.bin` (completo) e `bin/central-cyd-mont-app.bin` (só o programa): **com** a Mont, ficam só no Mac.
+
+Gravar só o programa mantém a calibração e o Wi-Fi:
+`~/.esptool-venv/bin/python -m esptool --chip esp32 --baud 460800 write_flash 0x10000 firmware/central/bin/central-cyd-mont-app.bin`
+
 ## Locais usados
 
 `U1 T1`…`U1 T4`, `H2S AMS A1`…`H2S AMS A4`, `H2S Externo`, `Estoque`.
