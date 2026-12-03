@@ -1,0 +1,97 @@
+# Desconta do Spoolman o filamento gasto em cada impressão da Snapmaker U1 (4 cabeças).
+#
+# O rolo é achado pelo campo "Local" do Spoolman, que a central NFC grava ao tocar em
+# "Colocar em": "U1 T1".."U1 T4".
+#
+# Dados (Moonraker da U1, firmware original, sem precisar mudar nada nela):
+#   /server/history/list            -> metadata.filament_weight: gramas por filamento do fatiador
+#                                      filament_used / metadata.filament_total: fração impressa (se cancelou)
+#   print_task_config.extruder_map_table -> filamento do fatiador -> cabeça física (0 = T1)
+#   sensor.snapmaker_u1_current_print_state (integração Moonraker do HA) -> dispara no fim
+#
+# Usa rest_command.spoolman_rolos_no_local e rest_command.spoolman_usar de spoolman_h2s.yaml.
+# Instalação: docs/04-home-assistant.md
+
+rest_command:
+  u1_ultimo_trabalho:
+    url: "http://192.168.31.163:7125/server/history/list?limit=1&order=desc"
+    method: GET
+  u1_mapa_cabecas:
+    url: "http://192.168.31.163:7125/printer/objects/query?print_task_config=extruder_map_table"
+    method: GET
+
+automation:
+  - id: spoolman_u1_consumo
+    alias: "Spoolman: descontar consumo da U1"
+    description: "Ao terminar (ou cancelar) uma impressão da U1, desconta o peso gasto do rolo de cada cabeça no Spoolman."
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: sensor.snapmaker_u1_current_print_state
+        from: [printing, paused]
+        to: [complete, cancelled, error]
+    actions:
+      - delay: 10  # deixa o Moonraker fechar o registro do trabalho
+      - action: rest_command.u1_ultimo_trabalho
+        response_variable: hist
+      - action: rest_command.u1_mapa_cabecas
+        response_variable: mapa
+      - variables:
+          usos: >
+            {% set jobs = hist.content.result.jobs if hist.status == 200 else [] %}
+            {% set tabela = mapa.content.result.status.print_task_config.extruder_map_table if mapa.status == 200 else [] %}
+            {% set ns = namespace(l=[], g=0) %}
+            {% if jobs %}
+              {% set job = jobs[0] %}
+              {% set md = job.metadata or {} %}
+              {% set pesos = md.filament_weight or [] %}
+              {% set total_mm = md.filament_total | float(0) %}
+              {% set fator = 1 if job.status == 'completed'
+                 else ([job.filament_used | float(0) / total_mm, 1] | min if total_mm > 0 else 0) %}
+              {% for cab in range(4) %}
+                {% set ns.g = 0 %}
+                {% for g in pesos %}
+                  {% if loop.index0 < tabela | count and tabela[loop.index0] == cab %}
+                    {% set ns.g = ns.g + g | float(0) %}
+                  {% endif %}
+                {% endfor %}
+                {% if ns.g * fator > 0 %}
+                  {% set ns.l = ns.l + [{'local': 'U1 T' ~ (cab + 1), 'g': (ns.g * fator) | round(1)}] %}
+                {% endif %}
+              {% endfor %}
+            {% endif %}
+            {{ ns.l }}
+      - repeat:
+          for_each: "{{ usos }}"
+          sequence:
+            - action: rest_command.spoolman_rolos_no_local
+              data:
+                local: "{{ repeat.item.local }}"
+              response_variable: busca
+            - variables:
+                rolo: >
+                  {% set lista = busca.content if busca.status == 200 and busca.content is list else [] %}
+                  {% set r = lista | selectattr('location', 'eq', repeat.item.local) | list %}
+                  {{ r[0].id if r else 0 }}
+            - if:
+                - condition: template
+                  value_template: "{{ rolo | int > 0 }}"
+              then:
+                - action: rest_command.spoolman_usar
+                  data:
+                    rolo: "{{ rolo }}"
+                    gramas: "{{ repeat.item.g }}"
+                - action: persistent_notification.create
+                  data:
+                    notification_id: "spoolman_u1_{{ repeat.item.local | slugify }}"
+                    title: "Spoolman: U1"
+                    message: >
+                      {{ repeat.item.g }} g descontados do rolo #{{ rolo }} ({{ repeat.item.local }}).
+              else:
+                - action: persistent_notification.create
+                  data:
+                    notification_id: "spoolman_u1_{{ repeat.item.local | slugify }}"
+                    title: "Spoolman: U1 sem rolo"
+                    message: >
+                      Gastou {{ repeat.item.g }} g em "{{ repeat.item.local }}", mas nenhum rolo do Spoolman
+                      está nesse local. Coloque o rolo pela central (Colocar em) e desconte à mão.

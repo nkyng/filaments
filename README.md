@@ -20,8 +20,7 @@ e diz em qual impressora e slot ele está. O consumo de cada impressão é desco
 1. **[Teste do hardware](docs/01-teste-do-hardware.md)** — ligar tudo na bancada e conferir.
 2. **[Impressão da caixa (v0)](docs/02-impressao-da-caixa.md)** — STL prontos com medidas padrão
 3. **[Firmware da central](docs/03-firmware-central.md)** — telas, Wi-Fi, Spoolman, visual Tridimenta
-4. **[Home Assistant: consumo da H2S](docs/04-home-assistant.md)** ← *agora*
-5. U1: consumo via Bespok3d/Moonraker + Spoolman
+4. **[Home Assistant: consumo da H2S e da U1](docs/04-home-assistant.md)** ← *agora*
 
 ## Estrutura
 
