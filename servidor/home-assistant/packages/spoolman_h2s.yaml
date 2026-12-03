@@ -1,0 +1,87 @@
+# Desconta do Spoolman o filamento gasto em cada impressão da Bambu Lab H2S (AMS 2 Pro).
+#
+# O rolo é achado pelo campo "Local" do Spoolman, que a central NFC grava ao tocar em
+# "Colocar em": "H2S AMS A1".."H2S AMS A4" e "H2S Externo".
+#
+# Dados (integração ha-bambulab):
+#   sensor.escritorio_yann_h2s_print_weight  -> peso por filamento: atributos "AMS 1 Tray N" (N = filamento no fatiador)
+#   sensor.escritorio_yann_h2s_task_name     -> atributo ams_mapping: filamento N -> slot físico {ams, tray (0 = A1)}
+#   sensor.escritorio_yann_h2s_print_status  -> running / pause -> finish / failed
+# Impressão que falhou ou foi cancelada: desconta proporcional ao progresso.
+#
+# Instalação: docs/04-home-assistant.md
+
+rest_command:
+  spoolman_rolos_no_local:
+    url: "http://192.168.31.87:7912/api/v1/spool?location={{ local | urlencode }}"
+    method: GET
+  spoolman_usar:
+    url: "http://192.168.31.87:7912/api/v1/spool/{{ rolo }}/use"
+    method: PUT
+    content_type: "application/json"
+    payload: '{"use_weight": {{ gramas }}}'
+
+automation:
+  - id: spoolman_h2s_consumo
+    alias: "Spoolman: descontar consumo da H2S"
+    description: "Ao terminar (ou falhar) uma impressão da H2S, desconta o peso gasto do rolo de cada slot no Spoolman."
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: sensor.escritorio_yann_h2s_print_status
+        from: [running, pause]
+        to: [finish, failed]
+    actions:
+      - variables:
+          fator: >
+            {{ 1 if trigger.to_state.state == 'finish'
+               else states('sensor.escritorio_yann_h2s_print_progress') | float(0) / 100 }}
+      - variables:
+          usos: >
+            {% set pesos = states.sensor.escritorio_yann_h2s_print_weight.attributes %}
+            {% set mapa = state_attr('sensor.escritorio_yann_h2s_task_name', 'ams_mapping') or [] %}
+            {% set ns = namespace(l=[]) %}
+            {% for k, g in pesos.items() if k is match('AMS \d+ Tray \d+$') %}
+              {% set n = k.split(' ') %}
+              {% set f = (n[1] | int - 1) * 4 + n[3] | int - 1 %}
+              {% set m = mapa[f] if f < mapa | count else (mapa[loop.index0] if loop.index0 < mapa | count else none) %}
+              {% if m is not none %}
+                {% set local = 'H2S AMS A' ~ (m.tray + 1) if m.ams == 0 else 'H2S Externo' %}
+                {% set ns.l = ns.l + [{'local': local, 'g': (g | float(0) * fator) | round(1)}] %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.l }}
+      - repeat:
+          for_each: "{{ usos | selectattr('g', 'gt', 0) | list }}"
+          sequence:
+            - action: rest_command.spoolman_rolos_no_local
+              data:
+                local: "{{ repeat.item.local }}"
+              response_variable: busca
+            - variables:
+                rolo: >
+                  {% set lista = busca.content if busca.status == 200 and busca.content is list else [] %}
+                  {% set r = lista | selectattr('location', 'eq', repeat.item.local) | list %}
+                  {{ r[0].id if r else 0 }}
+            - if:
+                - condition: template
+                  value_template: "{{ rolo | int > 0 }}"
+              then:
+                - action: rest_command.spoolman_usar
+                  data:
+                    rolo: "{{ rolo }}"
+                    gramas: "{{ repeat.item.g }}"
+                - action: persistent_notification.create
+                  data:
+                    notification_id: "spoolman_h2s_{{ repeat.item.local | slugify }}"
+                    title: "Spoolman: H2S"
+                    message: >
+                      {{ repeat.item.g }} g descontados do rolo #{{ rolo }} ({{ repeat.item.local }}).
+              else:
+                - action: persistent_notification.create
+                  data:
+                    notification_id: "spoolman_h2s_{{ repeat.item.local | slugify }}"
+                    title: "Spoolman: H2S sem rolo"
+                    message: >
+                      Gastou {{ repeat.item.g }} g em "{{ repeat.item.local }}", mas nenhum rolo do Spoolman
+                      está nesse local. Coloque o rolo pela central (Colocar em) e desconte à mão.

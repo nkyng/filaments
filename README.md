@@ -17,13 +17,16 @@ e diz em qual impressora e slot ele está. O consumo de cada impressão é desco
 
 ## Etapas
 
-1. **[Teste do hardware](docs/01-teste-do-hardware.md)** — ligar tudo na bancada e conferir. ← *agora*
+1. **[Teste do hardware](docs/01-teste-do-hardware.md)** — ligar tudo na bancada e conferir.
 2. **[Impressão da caixa (v0)](docs/02-impressao-da-caixa.md)** — STL prontos com medidas padrão
-3. Firmware da central (telas, Wi-Fi, Spoolman)
-4. Servidor: Spoolman + ponte Bambu (H2S) + Bespok3d (U1)
+3. **[Firmware da central](docs/03-firmware-central.md)** — telas, Wi-Fi, Spoolman, visual Tridimenta
+4. **[Home Assistant: consumo da H2S](docs/04-home-assistant.md)** ← *agora*
+5. U1: consumo via Bespok3d/Moonraker + Spoolman
 
 ## Estrutura
 
-- `firmware/teste-hardware/` — firmware de teste (PlatformIO). Binários prontos em `bin/`.
+- `firmware/central/` — firmware da central (PlatformIO). Binários prontos em `bin/`.
+- `firmware/teste-hardware/` — firmware de teste (não usar mais).
+- `servidor/home-assistant/` — automações do Home Assistant.
 - `docs/` — guias passo a passo.
 - `hardware/` — caixa paramétrica (OpenSCAD) e STL prontos em `hardware/stl/`.
