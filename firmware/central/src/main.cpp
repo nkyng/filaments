@@ -100,12 +100,19 @@ struct Spool {
 } spool;
 
 // tare = carretel efetivo (filamento, senao marca); ownTare/vendorTare = valor de cada um (NAN = vazio)
-struct Fil { int id, vendorId; String vendor, name, material, color; float tare, ownTare, vendorTare; };
-static const int MAX_FIL = 48;
+// line = 1a palavra do nome (linha do fabricante: Premium, Silk, Velvet...); shortName = o resto (a cor)
+struct Fil { int id, vendorId; String vendor, name, material, color, line, shortName; float tare, ownTare, vendorTare; };
+static const int MAX_FIL = 160;
 Fil fils[MAX_FIL];
-int nFils = 0, pickPage = 0, pickedFil = -1;
-bool pickForTare = false;  // lista de filamentos aberta por "Pesar carretel vazio"
-static const int PICK_PER = 4;
+int nFils = 0, pickedFil = -1;
+
+// escolha do filamento em etapas: marca -> linha -> cor (pula a etapa que so tem uma opcao)
+bool pickForTare = false;  // aberta por "Pesar carretel vazio"
+int pickLevel = 0, pickPage = 0;
+String pickVendor, pickLine;
+struct PickItem { int fil, count; };
+PickItem pickItems[MAX_FIL];
+int nPick = 0;
 
 String msgTitle, msgText;
 Mode msgBack = M_HOME;
@@ -131,6 +138,8 @@ uint32_t lastTouch = 0, lastDraw = 0;
 long lastShownGrams = LONG_MIN;
 
 struct Button { int x, y, w, h; const char *label; };
+
+void enter(Mode m);
 
 // ======================================================================
 // preferencias
@@ -585,6 +594,9 @@ bool loadFilaments() {
     x.material = (const char *)(f["material"] | "");
     x.color = (const char *)(f["color_hex"] | "");
     x.vendorId = f["vendor"]["id"] | 0;
+    int sp = x.name.indexOf(' ');
+    x.line = sp > 0 ? x.name.substring(0, sp) : String("");
+    x.shortName = sp > 0 ? x.name.substring(sp + 1) : x.name;
     float own = f["spool_weight"] | 0.0f, ven = f["vendor"]["empty_spool_weight"] | 0.0f;
     x.ownTare = own > 0 ? own : NAN;
     x.vendorTare = ven > 0 ? ven : NAN;
@@ -872,24 +884,101 @@ int placeHit(int x, int y) {
   return -1;
 }
 
-int pickPages() { return max(1, (nFils + PICK_PER - 1) / PICK_PER); }
+String lineKey(const Fil &f) {
+  String k = f.material + " " + f.line;
+  k.trim();
+  return k;
+}
+
+String pickKey(const PickItem &it) {
+  const Fil &f = fils[it.fil];
+  return pickLevel == 0 ? f.vendor : pickLevel == 1 ? lineKey(f) : f.shortName;
+}
+
+// monta a lista da etapa atual; autoAdvance = pula etapas com uma opcao so
+void buildPick(bool autoAdvance) {
+  while (true) {
+    nPick = 0;
+    for (int i = 0; i < nFils; i++) {
+      const Fil &f = fils[i];
+      if (pickLevel >= 1 && f.vendor != pickVendor) continue;
+      if (pickLevel >= 2 && lineKey(f) != pickLine) continue;
+      if (pickLevel < 2) {
+        String key = pickLevel == 0 ? f.vendor : lineKey(f);
+        int j = 0;
+        while (j < nPick && pickKey(pickItems[j]) != key) j++;
+        if (j < nPick) { pickItems[j].count++; continue; }
+      }
+      pickItems[nPick++] = {i, 1};
+    }
+    std::sort(pickItems, pickItems + nPick, [](const PickItem &a, const PickItem &b) { return pickKey(a) < pickKey(b); });
+    pickPage = 0;
+    if (!autoAdvance || pickLevel >= 2 || nPick != 1) return;
+    if (pickLevel == 0) pickVendor = fils[pickItems[0].fil].vendor;
+    else pickLine = lineKey(fils[pickItems[0].fil]);
+    pickLevel++;
+  }
+}
+
+void startPick(bool forTare) {
+  pickForTare = forTare;
+  pickLevel = 0;
+  buildPick(true);
+}
+
+int pickPer() { return pickLevel < 2 ? 5 : 8; }
+int pickPages() { return max(1, (nPick + pickPer() - 1) / pickPer()); }
+
+// marca/linha: lista de 5 por pagina; cor: grade 2 x 4 (nome em ate 2 linhas)
+Button pickRect(int k) {
+  if (pickLevel < 2) return {10, 42 + k * 30, 300, 27, ""};
+  return {10 + (k % 2) * 152, 42 + (k / 2) * 37, 148, 34, ""};
+}
+
+// quebra o nome em 2 linhas de ate maxW px (a 2a e cortada com "..." se precisar)
+void wrap2(const String &s, FontId f, int maxW, String &l1, String &l2) {
+  l1 = s;
+  l2 = "";
+  if (textW(s, f) <= maxW) return;
+  int cut = -1;
+  for (int i = 0; i < (int)s.length(); i++)
+    if (s[i] == ' ' && textW(s.substring(0, i), f) <= maxW) cut = i;
+  if (cut < 0) { l1 = fitW(s, f, maxW); return; }
+  l1 = s.substring(0, cut);
+  l2 = s.substring(cut + 1);
+  if (l2.startsWith("– ")) l2 = l2.substring(4);  // nao comeca a linha com travessao
+  l2 = fitW(l2, f, maxW);
+}
+
+const Button bPickBack = {100, 192, 120, 40, "Voltar"};
 
 void drawPick() {
   tft.fillScreen(C_BG);
-  int pages = pickPages();
-  String title = pickForTare ? "Pesar carretel: qual?" : "Qual filamento?";
+  int pages = pickPages(), per = pickPer();
+  String title = pickLevel == 0 ? String(pickForTare ? "Carretel: qual marca?" : "Qual marca?")
+               : pickLevel == 1 ? pickVendor : pickVendor + " " + pickLine;
   if (pages > 1) title += " " + String(pickPage + 1) + "/" + String(pages);
   drawHeader(title);
-  for (int k = 0; k < PICK_PER; k++) {
-    int i = pickPage * PICK_PER + k;
-    if (i >= nFils) break;
-    int y = 42 + k * 37;
-    tft.fillSmoothRoundRect(10, y, 300, 33, 8, C_SURF, C_BG);
-    swatch(18, y + 7, 19, fils[i].color, C_SURF);
-    String vm = fitW(fils[i].vendor + " " + fils[i].material, F_LABEL, 250);
-    textMid(vm, 46, y + 16, F_LABEL, C_TEXT, C_SURF, AL);
-    int xn = 46 + textW(vm, F_LABEL) + 8;
-    if (302 - xn > 30) textMid(fitW(fils[i].name, F_BODY, 302 - xn), xn, y + 16, F_BODY, C_MUTED, C_SURF, AL);
+  for (int k = 0; k < per; k++) {
+    int i = pickPage * per + k;
+    if (i >= nPick) break;
+    const PickItem &it = pickItems[i];
+    const Fil &f = fils[it.fil];
+    Button r = pickRect(k);
+    tft.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 8, C_SURF, C_BG);
+    if (pickLevel < 2) {
+      textMid(fitW(pickKey(it), F_LABEL, 240), r.x + 14, r.y + r.h / 2, F_LABEL, C_TEXT, C_SURF, AL);
+      textMid(String(it.count), r.x + r.w - 14, r.y + r.h / 2, F_OVER, C_MUTED, C_SURF, AR);
+    } else {
+      swatch(r.x + 6, r.y + (r.h - 15) / 2, 15, f.color, C_SURF);
+      String l1, l2;
+      wrap2(f.shortName, F_OVER, r.w - 32, l1, l2);
+      if (!l2.length()) textMid(l1, r.x + 27, r.y + r.h / 2, F_OVER, C_TEXT, C_SURF, AL);
+      else {
+        textMid(l1, r.x + 27, r.y + r.h / 2 - 7, F_OVER, C_TEXT, C_SURF, AL);
+        textMid(l2, r.x + 27, r.y + r.h / 2 + 7, F_OVER, C_TEXT, C_SURF, AL);
+      }
+    }
   }
   if (nFils == 0) {
     text("Nenhum filamento no Spoolman", 160, 80, F_LABEL, C_AMBER, C_BG, AC);
@@ -897,7 +986,24 @@ void drawPick() {
     text("encoste a tag de novo.", 160, 128, F_BODY, C_MUTED, C_BG, AC);
   }
   if (pages > 1) { drawButton(bPrev); drawButton(bNext); }
-  drawButton(bCancelMid);
+  drawButton(pickLevel == 0 ? bCancelMid : bPickBack);
+}
+
+void pickChoose(int i) {
+  const Fil &f = fils[pickItems[i].fil];
+  if (pickLevel == 0) { pickVendor = f.vendor; pickLevel = 1; buildPick(true); drawPick(); }
+  else if (pickLevel == 1) { pickLine = lineKey(f); pickLevel = 2; buildPick(true); drawPick(); }
+  else { pickedFil = pickItems[i].fil; enter(pickForTare ? M_TARE : M_CONFIRM); }
+}
+
+// volta uma etapa (pulando as que tinham uma opcao so); da primeira, sai
+void pickBack() {
+  while (pickLevel > 0) {
+    pickLevel--;
+    buildPick(false);
+    if (nPick > 1) { drawPick(); return; }
+  }
+  enter(pickForTare ? M_SETTINGS : M_HOME);
 }
 
 void drawConfirm() {
@@ -1129,8 +1235,7 @@ void onTag() {
   // tag nova
   busy("Carregando filamentos…");
   if (!loadFilaments()) { showMsg("Erro", "Falha ao ler os filamentos.", M_HOME); return; }
-  pickForTare = false;
-  pickPage = 0;
+  startPick(false);
   enter(M_PICK);
 }
 
@@ -1157,8 +1262,7 @@ void openEmptySpool() {
   if (!smOk) { showMsg("Sem Spoolman", "Não consegui falar com o Spoolman.\nConfira o Wi-Fi em Ajustes.", M_SETTINGS); return; }
   busy("Carregando filamentos…");
   if (!loadFilaments()) { showMsg("Erro", "Falha ao ler os filamentos.", M_SETTINGS); return; }
-  pickForTare = true;
-  pickPage = 0;
+  startPick(true);
   enter(M_PICK);
 }
 
@@ -1219,13 +1323,15 @@ void handleTouch() {
       break;
     }
     case M_PICK: {
-      int pages = pickPages();
-      if (hit(bCancelMid, x, y)) enter(pickForTare ? M_SETTINGS : M_HOME);
+      int pages = pickPages(), per = pickPer();
+      if (hit(bCancelMid, x, y)) pickBack();
       else if (pages > 1 && hit(bPrev, x, y)) { pickPage = (pickPage + pages - 1) % pages; drawPick(); }
       else if (pages > 1 && hit(bNext, x, y)) { pickPage = (pickPage + 1) % pages; drawPick(); }
-      else if (y >= 42 && y < 42 + PICK_PER * 37) {
-        int i = pickPage * PICK_PER + (y - 42) / 37;
-        if (i < nFils) { pickedFil = i; enter(pickForTare ? M_TARE : M_CONFIRM); }
+      else {
+        for (int k = 0; k < per; k++) {
+          int i = pickPage * per + k;
+          if (i < nPick && hit(pickRect(k), x, y)) { pickChoose(i); break; }
+        }
       }
       break;
     }

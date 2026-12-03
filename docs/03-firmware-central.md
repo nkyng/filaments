@@ -39,11 +39,13 @@ Para trocar depois: **Ajustes → Wi-Fi e endereço do Spoolman**.
 
 | Situação | O que fazer |
 |---|---|
-| **Rolo novo** (tag vazia) | Ponha o rolo na balança e encoste a tag → escolha o filamento na lista → **Criar rolo** (deixe a tag encostada). A central cria o rolo no Spoolman e grava a tag. |
+| **Rolo novo** (tag vazia) | Ponha o rolo na balança e encoste a tag → escolha **marca → linha → cor** (etapas com uma opção só são puladas) → **Criar rolo** (deixe a tag encostada). A central cria o rolo no Spoolman e grava a tag. |
 | **Rolo conhecido** | Encoste a tag → aparece o rolo, o peso de agora e o que o Spoolman tem. |
 | Atualizar o peso | **Salvar peso** (com o rolo na balança). |
 | Colocar numa impressora | **Colocar em** → U1 1–4, AMS A1–A4, H2S externo ou Estoque. O rolo que estava nesse slot vai para **Estoque**. Se o rolo estiver na balança, o peso é salvo junto. |
 | **Pesar carretel vazio** | **Ajustes → Pesar carretel vazio** → escolha o filamento → ponha o carretel vazio na balança → **Salvar** (só esse filamento) ou **Marca toda** (vale para os filamentos da marca sem peso próprio). Os rolos que tinham o peso antigo (ou nenhum) são atualizados juntos. |
+
+No Spoolman, o **nome** do filamento começa pela linha: `Premium Preto Eclipse`, `Velvet Azul`, `Silk Cobre Elemento`. A central usa a 1ª palavra como linha e o resto como cor.
 
 A tag recebe `{"protocol":"openspool", "type", "color_hex", "brand", "spool_id"}` — a U1 (Bespok3d)
 lê o tipo e a cor; o `spool_id` liga a tag ao rolo do Spoolman.
